@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import './App.css';
 
 const SUPABASE_URL = 'https://huccnokboulyqhhilsqf.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_Q5j7U4j7ZR5LIRXEAi5fAw_Cidw2_XC'; 
+const SUPABASE_KEY = 'sb_publishable_Q5j7U4j7ZR5LIRXEAi5fAw_Cidw2_XC';
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const TMDB_API_KEY = '4ec39cc9f48d3568468324a2ba4581a9';
@@ -35,66 +35,96 @@ export default function App() {
     return [...array].sort(() => Math.random() - 0.5);
   };
 
+  const normalizeOptionalText = (value: any): string | null => {
+    if (value === null || value === undefined) return null;
+    const cleaned = String(value).trim();
+    if (!cleaned || cleaned.toUpperCase() === 'EMPTY' || cleaned.toUpperCase() === 'NULL') {
+      return null;
+    }
+    return cleaned;
+  };
+
   const loadCatalog = async () => {
     setLoading(true);
     try {
       const { data: dbItems, error } = await supabase.from('Movies').select('*');
-      if (error || !dbItems) return;
+      if (error || !dbItems) {
+        console.error('Error leyendo Supabase:', error);
+        return;
+      }
 
       const enrichedItems = await Promise.all(
         dbItems.map(async (item) => {
           try {
-            const tmdbId = item.Tmdb_id || item.tmdb_id;
+            const rawId = String(item.Tmdb_id ?? item.tmdb_id ?? '').trim();
+            const tmdbId = Number(rawId);
             const videoUrl = item.Video_url || item.video_url;
-            const mediaType = item.type === 'tv' ? 'tv' : 'movie';
-            
+            const rawType = String(item.type ?? '').trim().toLowerCase();
+            const mediaType = rawType === 'tv' ? 'tv' : 'movie';
+
+            if (!rawId || Number.isNaN(tmdbId)) {
+              console.warn('Fila sin Tmdb_id válido:', item.id, item.Name_movie);
+              return null;
+            }
+
             const res = await fetch(
               `https://api.themoviedb.org/3/${mediaType}/${tmdbId}?api_key=${TMDB_API_KEY}&language=es-ES&append_to_response=videos`
             );
+
+            if (!res.ok) {
+              console.warn(
+                `TMDb ${res.status} para ${mediaType}/${tmdbId} (fila Supabase: ${item.id})`
+              );
+              return null;
+            }
+
             const tmdbData = await res.json();
-            
+
             let trailerKey = null;
-            if (tmdbData.videos && tmdbData.videos.results) {
+            if (tmdbData.videos?.results) {
               const trailer = tmdbData.videos.results.find(
                 (v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser')
               );
               if (trailer) trailerKey = trailer.key;
             }
 
+            const fallbackName = item.Name_movie || item.name_movie || 'Título no disponible';
+
             return {
               id: item.id,
-              videoUrl: videoUrl,
+              videoUrl,
               type: mediaType,
-              tmdbId: tmdbId,
-              saga: item.saga || item.Saga || null,
-              sagaMusic: item.saga_music || item.Saga_music || null,
-              title: tmdbData.title || tmdbData.name || 'Título no disponible',
+              tmdbId,
+              saga: normalizeOptionalText(item.saga ?? item.Saga),
+              sagaMusic: normalizeOptionalText(item.saga_music ?? item.Saga_music),
+              title: tmdbData.title || tmdbData.name || fallbackName,
               overview: tmdbData.overview || 'Sin descripción disponible.',
               poster: tmdbData.poster_path ? `${TMDB_IMAGE_BASE}${tmdbData.poster_path}` : null,
               backdrop: tmdbData.backdrop_path ? `${TMDB_BACKDROP_BASE}${tmdbData.backdrop_path}` : null,
-              trailerKey: trailerKey,
+              trailerKey,
               seasonsData: tmdbData.seasons || []
             };
           } catch (err) {
+            console.error('Error enriqueciendo fila:', item.id, err);
             return null;
           }
         })
       );
 
-      const validItems = enrichedItems.filter(m => m !== null);
+      const validItems = enrichedItems.filter((m) => m !== null);
       const randomized = shuffleArray(validItems);
-      
+
       setMovies(randomized);
 
       if (randomized.length > 0) {
         setFeaturedMovie(randomized[0]);
       }
 
-      setTrailers(randomized.filter(m => m.trailerKey !== null));
+      setTrailers(randomized.filter((m) => m.trailerKey !== null));
 
       // Construir lista única de Sagas
       const sagasMap: { [key: string]: any } = {};
-      validItems.forEach(item => {
+      validItems.forEach((item) => {
         if (item.saga) {
           if (!sagasMap[item.saga]) {
             sagasMap[item.saga] = {
@@ -108,7 +138,6 @@ export default function App() {
         }
       });
       setSagasList(Object.values(sagasMap));
-
     } catch (err) {
       console.error(err);
     } finally {
@@ -125,7 +154,7 @@ export default function App() {
     if (movies.length <= 1 || selectedSeries || selectedSaga) return;
     const bannerInterval = setInterval(() => {
       setFeaturedMovie((currentFeatured: any) => {
-        const currentIndex = movies.findIndex(m => m.id === currentFeatured?.id);
+        const currentIndex = movies.findIndex((m) => m.id === currentFeatured?.id);
         const nextIndex = (currentIndex + 1) % movies.length;
         return movies[nextIndex];
       });
@@ -140,11 +169,13 @@ export default function App() {
     setSelectedSaga(null);
     const validSeasons = (series.seasonsData || []).filter((s: any) => s.season_number > 0);
     setSeasons(validSeasons);
-    
+
     if (validSeasons.length > 0) {
       const firstSeasonNum = validSeasons[0].season_number;
       setCurrentSeasonNumber(firstSeasonNum);
       await fetchEpisodes(series.tmdbId, firstSeasonNum);
+    } else {
+      setEpisodes([]);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -154,6 +185,11 @@ export default function App() {
       const res = await fetch(
         `https://api.themoviedb.org/3/tv/${tmdbId}/season/${seasonNumber}?api_key=${TMDB_API_KEY}&language=es-ES`
       );
+      if (!res.ok) {
+        console.warn(`TMDb ${res.status} cargando episodios de tv/${tmdbId} temporada ${seasonNumber}`);
+        setEpisodes([]);
+        return;
+      }
       const data = await res.json();
       setEpisodes(data.episodes || []);
     } catch (err) {
@@ -183,7 +219,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const filteredMovies = movies.filter(item => {
+  const filteredMovies = movies.filter((item) => {
     if (activeTab === 'sagas') return true;
     const matchesTab = activeTab === 'all' ? true : item.type === activeTab;
     const matchesSearch = item.title.toLowerCase().includes(searchTerm.toLowerCase());
@@ -207,104 +243,129 @@ export default function App() {
         </div>
 
         <div className="nav-tabs">
-          <button 
-            className={`nav-btn ${activeTab === 'all' && !selectedSeries && !selectedSaga ? 'active' : ''}`} 
+          <button
+            className={`nav-btn ${activeTab === 'all' && !selectedSeries && !selectedSaga ? 'active' : ''}`}
             onClick={handleHomeClick}
           >
             INICIO
           </button>
-          <button 
-            className={`nav-btn ${activeTab === 'movie' && !selectedSeries && !selectedSaga ? 'active' : ''}`} 
-            onClick={() => { setSelectedSeries(null); setSelectedSaga(null); setActiveTab('movie'); setSearchTerm(''); }}
+          <button
+            className={`nav-btn ${activeTab === 'movie' && !selectedSeries && !selectedSaga ? 'active' : ''}`}
+            onClick={() => {
+              setSelectedSeries(null);
+              setSelectedSaga(null);
+              setActiveTab('movie');
+              setSearchTerm('');
+            }}
           >
             PELÍCULAS
           </button>
-          <button 
-            className={`nav-btn ${activeTab === 'tv' && !selectedSeries && !selectedSaga ? 'active' : ''}`} 
-            onClick={() => { setSelectedSeries(null); setSelectedSaga(null); setActiveTab('tv'); setSearchTerm(''); }}
+          <button
+            className={`nav-btn ${activeTab === 'tv' && !selectedSeries && !selectedSaga ? 'active' : ''}`}
+            onClick={() => {
+              setSelectedSeries(null);
+              setSelectedSaga(null);
+              setActiveTab('tv');
+              setSearchTerm('');
+            }}
           >
             SERIES
           </button>
-          <button 
-            className={`nav-btn ${activeTab === 'sagas' || selectedSaga ? 'active' : ''}`} 
-            onClick={() => { setSelectedSeries(null); setSelectedSaga(null); setActiveTab('sagas'); setSearchTerm(''); }}
+          <button
+            className={`nav-btn ${activeTab === 'sagas' || selectedSaga ? 'active' : ''}`}
+            onClick={() => {
+              setSelectedSeries(null);
+              setSelectedSaga(null);
+              setActiveTab('sagas');
+              setSearchTerm('');
+            }}
           >
             SAGAS
           </button>
         </div>
 
         <div className="search-container">
-          <input 
-            type="text" 
-            className="search-bar" 
-            placeholder="Buscar..." 
+          <input
+            type="text"
+            className="search-bar"
+            placeholder="Buscar..."
             value={searchTerm}
-            onChange={(e) => { setSelectedSeries(null); setSelectedSaga(null); setSearchTerm(e.target.value); }}
+            onChange={(e) => {
+              setSelectedSeries(null);
+              setSelectedSaga(null);
+              setSearchTerm(e.target.value);
+            }}
           />
         </div>
       </nav>
 
       {/* VISTA DETALLE DE SAGA */}
-      {selectedSaga ? (() => {
-        const currentSagaData = sagasList.find(s => s.name === selectedSaga);
-        const sagaMovies = movies.filter(m => m.saga === selectedSaga);
+      {selectedSaga ? (
+        (() => {
+          const currentSagaData = sagasList.find((s) => s.name === selectedSaga);
+          const sagaMovies = movies.filter((m) => m.saga === selectedSaga);
 
-        return (
-          <div className="saga-detail-view" style={{ backgroundImage: `url(${currentSagaData?.backdrop})` }}>
-            <div className="saga-detail-overlay"></div>
-            
-            {currentSagaData?.music && (
-              <>
-                <audio 
-                  ref={audioRef} 
-                  src={currentSagaData.music} 
-                  autoPlay 
-                  loop 
-                  style={{ display: 'none' }} 
-                />
-                <div className="pes-music-widget">
-                  <span className="pes-music-icon">🎵</span>
-                  <div className="pes-music-text">
-                    <span className="pes-music-label">REPRODUCIENDO</span>
-                    <span className="pes-music-title">Tema Oficial de {selectedSaga}</span>
+          return (
+            <div className="saga-detail-view" style={{ backgroundImage: `url(${currentSagaData?.backdrop})` }}>
+              <div className="saga-detail-overlay"></div>
+
+              {currentSagaData?.music && (
+                <>
+                  <audio
+                    ref={audioRef}
+                    src={currentSagaData.music}
+                    autoPlay
+                    loop
+                    style={{ display: 'none' }}
+                  />
+                  <div className="pes-music-widget">
+                    <span className="pes-music-icon">🎵</span>
+                    <div className="pes-music-text">
+                      <span className="pes-music-label">REPRODUCIENDO</span>
+                      <span className="pes-music-title">Tema Oficial de {selectedSaga}</span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div className="series-detail-container" style={{ position: 'relative', zIndex: 2 }}>
+                <button className="back-btn" onClick={() => setSelectedSaga(null)}>
+                  ← Volver a Sagas
+                </button>
+
+                <div className="series-header">
+                  <div className="series-info">
+                    <span className="badge-type">SAGA EXCLUSIVA</span>
+                    <h1>{selectedSaga}</h1>
+                    <p>Colección completa de películas y entregas de la saga.</p>
                   </div>
                 </div>
-              </>
-            )}
 
-            <div className="series-detail-container" style={{ position: 'relative', zIndex: 2 }}>
-              <button className="back-btn" onClick={() => setSelectedSaga(null)}>
-                ← Volver a Sagas
-              </button>
-
-              <div className="series-header">
-                <div className="series-info">
-                  <span className="badge-type">SAGA EXCLUSIVA</span>
-                  <h1>{selectedSaga}</h1>
-                  <p>Colección completa de películas y entregas de la saga.</p>
+                <div className="section-title">Películas de la Saga</div>
+                <div className="movies-grid">
+                  {sagaMovies.map((item) => (
+                    <div
+                      key={item.id}
+                      className="movie-card"
+                      onClick={() => {
+                        if (item.type === 'tv') handleSeriesClick(item);
+                        else setSelectedVideoUrl(item.videoUrl);
+                      }}
+                    >
+                      <img
+                        className="movie-poster"
+                        src={item.poster || 'https://via.placeholder.com/500x750?text=Sin+Imagen'}
+                        alt={item.title}
+                      />
+                      <div className="movie-title-bar">{item.title}</div>
+                    </div>
+                  ))}
                 </div>
-              </div>
-
-              <div className="section-title">Películas de la Saga</div>
-              <div className="movies-grid">
-                {sagaMovies.map((item) => (
-                  <div 
-                    key={item.id} 
-                    className="movie-card"
-                    onClick={() => {
-                      if (item.type === 'tv') handleSeriesClick(item);
-                      else setSelectedVideoUrl(item.videoUrl);
-                    }}
-                  >
-                    <img className="movie-poster" src={item.poster || 'https://via.placeholder.com/500x750?text=Sin+Imagen'} alt={item.title} />
-                    <div className="movie-title-bar">{item.title}</div>
-                  </div>
-                ))}
               </div>
             </div>
-          </div>
-        );
-      })() : selectedSeries ? (
+          );
+        })()
+      ) : selectedSeries ? (
         /* VISTA DETALLE DE SERIE */
         <div className="series-detail-container">
           <button className="back-btn" onClick={() => setSelectedSeries(null)}>
@@ -312,7 +373,11 @@ export default function App() {
           </button>
 
           <div className="series-header">
-            <img src={selectedSeries.poster || 'https://via.placeholder.com/500x750?text=Sin+Imagen'} alt={selectedSeries.title} className="series-poster" />
+            <img
+              src={selectedSeries.poster || 'https://via.placeholder.com/500x750?text=Sin+Imagen'}
+              alt={selectedSeries.title}
+              className="series-poster"
+            />
             <div className="series-info">
               <span className="badge-type">SERIE</span>
               <h1>{selectedSeries.title}</h1>
@@ -333,21 +398,29 @@ export default function App() {
             ))}
           </div>
 
-          <div className="section-title" style={{ marginTop: '30px' }}>Capítulos</div>
+          <div className="section-title" style={{ marginTop: '30px' }}>
+            Capítulos
+          </div>
           <div className="episodes-grid">
             {episodes.map((ep) => (
-              <div 
-                key={ep.id} 
+              <div
+                key={ep.id}
                 className="episode-card"
                 onClick={() => setSelectedVideoUrl(selectedSeries.videoUrl)}
               >
-                <img 
+                <img
                   className="episode-thumb"
-                  src={ep.still_path ? `${TMDB_IMAGE_BASE}${ep.still_path}` : (selectedSeries.backdrop || selectedSeries.poster)} 
-                  alt={ep.name} 
+                  src={
+                    ep.still_path
+                      ? `${TMDB_IMAGE_BASE}${ep.still_path}`
+                      : selectedSeries.backdrop || selectedSeries.poster
+                  }
+                  alt={ep.name}
                 />
                 <div className="episode-details">
-                  <div className="episode-title">{ep.episode_number}. {ep.name}</div>
+                  <div className="episode-title">
+                    {ep.episode_number}. {ep.name}
+                  </div>
                   <div className="episode-overview">{ep.overview || 'Sin descripción disponible.'}</div>
                 </div>
               </div>
@@ -360,8 +433,8 @@ export default function App() {
           <h2 className="section-title">🔥 Sagas Cinematográficas</h2>
           <div className="sagas-grid">
             {sagasList.map((saga) => (
-              <div 
-                key={saga.name} 
+              <div
+                key={saga.name}
                 className="saga-card"
                 style={{ backgroundImage: `url(${saga.backdrop})` }}
                 onClick={() => setSelectedSaga(saga.name)}
@@ -375,8 +448,8 @@ export default function App() {
         /* VISTA PRINCIPAL (INICIO, PELÍCULAS, SERIES) */
         <>
           {featuredMovie && !searchTerm && activeTab === 'all' && (
-            <header 
-              className="hero-banner" 
+            <header
+              className="hero-banner"
               style={{ backgroundImage: `url(${featuredMovie.backdrop || featuredMovie.poster})` }}
             >
               <div className="hero-overlay"></div>
@@ -384,8 +457,8 @@ export default function App() {
                 <span className="badge-type">{featuredMovie.type === 'tv' ? 'SERIE' : 'PELÍCULA'}</span>
                 <h1 className="hero-title">{featuredMovie.title}</h1>
                 <p className="hero-overview">{featuredMovie.overview}</p>
-                <button 
-                  className="btn-neon" 
+                <button
+                  className="btn-neon"
                   onClick={() => {
                     if (featuredMovie.type === 'tv') handleSeriesClick(featuredMovie);
                     else setSelectedVideoUrl(featuredMovie.videoUrl);
@@ -402,12 +475,17 @@ export default function App() {
               <h2 className="section-title">🎬 Trailers Oficiales</h2>
               <div className="trailers-carousel">
                 {trailers.map((item) => (
-                  <div 
-                    key={`trailer-${item.id}`} 
+                  <div
+                    key={`trailer-${item.id}`}
                     className="trailer-card"
-                    onClick={() => setSelectedVideoUrl(`https://www.youtube.com/embed/${item.trailerKey}?autoplay=1`)}
+                    onClick={() =>
+                      setSelectedVideoUrl(`https://www.youtube.com/embed/${item.trailerKey}?autoplay=1`)
+                    }
                   >
-                    <div className="trailer-thumb" style={{ backgroundImage: `url(${item.backdrop || item.poster})` }}>
+                    <div
+                      className="trailer-thumb"
+                      style={{ backgroundImage: `url(${item.backdrop || item.poster})` }}
+                    >
                       <div className="play-icon">▶</div>
                     </div>
                     <div className="trailer-info">{item.title}</div>
@@ -419,25 +497,29 @@ export default function App() {
 
           <main className="catalog-container" style={{ marginTop: searchTerm || activeTab !== 'all' ? '90px' : '0' }}>
             <h2 className="section-title">
-              {searchTerm 
-                ? `Resultados para "${searchTerm}"` 
-                : activeTab === 'tv' 
-                ? '📺 Catálogo de Series' 
-                : activeTab === 'movie' 
-                ? '🎬 Catálogo de Películas' 
-                : '⚡ Catálogo Principal'}
+              {searchTerm
+                ? `Resultados para "${searchTerm}"`
+                : activeTab === 'tv'
+                  ? '📺 Catálogo de Series'
+                  : activeTab === 'movie'
+                    ? '🎬 Catálogo de Películas'
+                    : '⚡ Catálogo Principal'}
             </h2>
             <div className="movies-grid">
               {filteredMovies.map((item) => (
-                <div 
-                  key={item.id} 
+                <div
+                  key={item.id}
                   className="movie-card"
                   onClick={() => {
                     if (item.type === 'tv') handleSeriesClick(item);
                     else setSelectedVideoUrl(item.videoUrl);
                   }}
                 >
-                  <img className="movie-poster" src={item.poster || 'https://via.placeholder.com/500x750?text=Sin+Imagen'} alt={item.title} />
+                  <img
+                    className="movie-poster"
+                    src={item.poster || 'https://via.placeholder.com/500x750?text=Sin+Imagen'}
+                    alt={item.title}
+                  />
                   <div className="movie-title-bar">{item.title}</div>
                 </div>
               ))}
@@ -450,9 +532,16 @@ export default function App() {
       {selectedVideoUrl && (
         <div className="modal-backdrop" onClick={() => setSelectedVideoUrl(null)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-            <button className="close-btn" onClick={() => setSelectedVideoUrl(null)}>✕</button>
+            <button className="close-btn" onClick={() => setSelectedVideoUrl(null)}>
+              ✕
+            </button>
             <div className="video-container">
-              <iframe src={selectedVideoUrl} title="Reproductor Mechaflix" allow="autoplay; encrypted-media; fullscreen" allowFullScreen></iframe>
+              <iframe
+                src={selectedVideoUrl}
+                title="Reproductor Mechaflix"
+                allow="autoplay; encrypted-media; fullscreen"
+                allowFullScreen
+              ></iframe>
             </div>
           </div>
         </div>
