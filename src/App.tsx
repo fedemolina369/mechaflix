@@ -58,7 +58,7 @@ export default function App() {
           try {
             const rawId = String(item.Tmdb_id ?? item.tmdb_id ?? '').trim();
             const tmdbId = Number(rawId);
-            const videoUrl = item.Video_url || item.video_url;
+            const videoUrl = normalizeOptionalText(item.Video_url ?? item.video_url);
             const rawType = String(item.type ?? '').trim().toLowerCase();
             const mediaType = rawType === 'tv' ? 'tv' : 'movie';
 
@@ -180,18 +180,47 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const fetchEpisodes = async (tmdbId: number, seasonNumber: number) => {
+  const fetchEpisodes = async (tmdbId: number | string, seasonNumber: number) => {
     try {
-      const res = await fetch(
-        `https://api.themoviedb.org/3/tv/${tmdbId}/season/${seasonNumber}?api_key=${TMDB_API_KEY}&language=es-ES`
-      );
-      if (!res.ok) {
-        console.warn(`TMDb ${res.status} cargando episodios de tv/${tmdbId} temporada ${seasonNumber}`);
+      const [tmdbRes, dbEpResult] = await Promise.all([
+        fetch(
+          `https://api.themoviedb.org/3/tv/${tmdbId}/season/${seasonNumber}?api_key=${TMDB_API_KEY}&language=es-ES`
+        ),
+        supabase
+          .from('Episodes')
+          .select('*')
+          .eq('tmdb_id', String(tmdbId))
+          .eq('season_number', seasonNumber)
+      ]);
+
+      if (!tmdbRes.ok) {
+        console.warn(`TMDb ${tmdbRes.status} cargando episodios de tv/${tmdbId} temporada ${seasonNumber}`);
         setEpisodes([]);
         return;
       }
-      const data = await res.json();
-      setEpisodes(data.episodes || []);
+
+      const tmdbData = await tmdbRes.json();
+      const tmdbEpisodes = tmdbData.episodes || [];
+
+      if (dbEpResult.error) {
+        console.error('Error leyendo tabla Episodes:', dbEpResult.error);
+      }
+
+      const videoByEpisodeNumber = new Map<number, string>();
+      (dbEpResult.data || []).forEach((row: any) => {
+        const epNum = Number(row.episode_number);
+        const url = normalizeOptionalText(row.video_url ?? row.Video_url);
+        if (!Number.isNaN(epNum) && url) {
+          videoByEpisodeNumber.set(epNum, url);
+        }
+      });
+
+      const mergedEpisodes = tmdbEpisodes.map((ep: any) => ({
+        ...ep,
+        videoUrl: videoByEpisodeNumber.get(Number(ep.episode_number)) || null
+      }));
+
+      setEpisodes(mergedEpisodes);
     } catch (err) {
       console.error(err);
       setEpisodes([]);
@@ -349,7 +378,8 @@ export default function App() {
                       className="movie-card"
                       onClick={() => {
                         if (item.type === 'tv') handleSeriesClick(item);
-                        else setSelectedVideoUrl(item.videoUrl);
+                        else if (item.videoUrl) setSelectedVideoUrl(item.videoUrl);
+                        else alert('Esta película no tiene enlace de video cargado.');
                       }}
                     >
                       <img
@@ -406,7 +436,10 @@ export default function App() {
               <div
                 key={ep.id}
                 className="episode-card"
-                onClick={() => setSelectedVideoUrl(selectedSeries.videoUrl)}
+                onClick={() => {
+                  if (ep.videoUrl) setSelectedVideoUrl(ep.videoUrl);
+                  else alert(`El capítulo ${ep.episode_number} aún no tiene enlace cargado en Episodes.`);
+                }}
               >
                 <img
                   className="episode-thumb"
@@ -419,7 +452,8 @@ export default function App() {
                 />
                 <div className="episode-details">
                   <div className="episode-title">
-                    {ep.episode_number}. {ep.name}
+                    {ep.episode_number}. {ep.name}{' '}
+                    {!ep.videoUrl && <span style={{ opacity: 0.7 }}>(Sin enlace)</span>}
                   </div>
                   <div className="episode-overview">{ep.overview || 'Sin descripción disponible.'}</div>
                 </div>
@@ -461,7 +495,8 @@ export default function App() {
                   className="btn-neon"
                   onClick={() => {
                     if (featuredMovie.type === 'tv') handleSeriesClick(featuredMovie);
-                    else setSelectedVideoUrl(featuredMovie.videoUrl);
+                    else if (featuredMovie.videoUrl) setSelectedVideoUrl(featuredMovie.videoUrl);
+                    else alert('Esta película no tiene enlace de video cargado.');
                   }}
                 >
                   {featuredMovie.type === 'tv' ? '▶ VER CAPÍTULOS' : '▶ REPRODUCIR AHORA'}
@@ -512,7 +547,8 @@ export default function App() {
                   className="movie-card"
                   onClick={() => {
                     if (item.type === 'tv') handleSeriesClick(item);
-                    else setSelectedVideoUrl(item.videoUrl);
+                    else if (item.videoUrl) setSelectedVideoUrl(item.videoUrl);
+                    else alert('Esta película no tiene enlace de video cargado.');
                   }}
                 >
                   <img
