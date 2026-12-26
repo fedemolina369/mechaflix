@@ -438,7 +438,7 @@ export default function App() {
                 className="episode-card"
                 onClick={() => {
                   if (ep.videoUrl) setSelectedVideoUrl(ep.videoUrl);
-                  else alert(`El capítulo ${ep.episode_number} aún no tiene enlace cargado en Episodes.`);
+                  else alert(`El capítulo ${ep.episode_number} estará disponible próximamente.`);
                 }}
               >
                 <img
